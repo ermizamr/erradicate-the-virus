@@ -85,7 +85,7 @@ func TestRealSamplesIfPresent(t *testing.T) {
 		}
 	}
 
-	selfBat := filepath.Join("..", "dist", "EthiopiaWormCleaner_Win7_Universal.bat")
+	selfBat := filepath.Join("..", "dist", "EthiopiaWormCleaner.bat")
 	if _, err := os.Stat(selfBat); err == nil {
 		if IsWormBatchFile(selfBat) {
 			t.Fatalf("self false positive on %s", selfBat)
