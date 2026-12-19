@@ -494,18 +494,19 @@
     }
     .lightbox-cap { color: #E2E8F0; margin-top: 10px; font-size: 0.94rem; }
     .lightbox-close {
-      position: absolute;
-      top: -42px;
-      right: 0;
+      position: fixed;
+      top: 14px;
+      right: 16px;
       background: #FFFFFF;
       color: #0F172A;
       border: 0;
       border-radius: 8px;
-      padding: 6px 14px;
+      padding: 7px 14px;
       font-family: inherit;
       font-weight: 600;
       font-size: 0.88rem;
       cursor: pointer;
+      z-index: 1001;
     }
 
     footer {
@@ -637,7 +638,7 @@
             <polyline points="7 10 12 15 17 10"/>
             <line x1="12" y1="15" x2="12" y2="3"/>
           </svg>
-          <span>ማጽጃውን አሁን ያውርዱ (40 KB)</span>
+          <span>ማጽጃውን አሁን ያውርዱ (59 KB)</span>
         </a>
         <p class="dl-file-meta">EthiopiaWormCleaner.bat &middot; ለሁሉም Windows ኮምፒውተሮች</p>
       </div>
@@ -665,7 +666,7 @@
         <line x1="12" y1="16" x2="12.01" y2="16"/>
       </svg>
       <div>
-        <strong>የWindows ማስታወሻ፦</strong> ፕሮግራሙን ለመጀመሪያ ጊዜ ሲከፍቱ Windows &ldquo;Windows protected your PC&rdquo; ካለ <strong>More info</strong> &rarr; <strong>Run anyway</strong> ይጫኑ፤ ከዚያ ለAdministrator ፍቃድ <strong>Yes</strong> ይበሉ።
+        <strong>የብራውዘር እና Windows ማስታወሻ፦</strong> Chrome ወይም Edge ሲያወርዱ ማስጠንቀቂያ ካሳየ <strong>Keep</strong> &rarr; <strong>Keep anyway</strong> ይጫኑ። ፋይሉን ሲከፍቱ Windows &ldquo;Windows protected your PC&rdquo; ካለ <strong>More info</strong> &rarr; <strong>Run anyway</strong> ይጫኑ፤ ከዚያ ለAdministrator ፍቃድ <strong>Yes</strong> ይበሉ።
       </div>
     </div>
 
@@ -699,7 +700,7 @@
           </div>
           <div>
             <h3>የሚሰሩ የቫይረስ ፕሮሰሶችን ያቆማል</h3>
-            <p>ሁለቱንም የተደበቁ ተጠባባቂ ፕሮሰሶች እና የtemp ማስነሻዎች ትክክለኛ የWindows ፋይሎችን ሳይነካ ያቆማል።</p>
+            <p>ሁለቱንም የተደበቁ ተጠባባቂ ፕሮሰሶች እና የtemp ማስነሻዎችን ትክክለኛ የWindows ፋይሎችን ሳይነካ ያቆማል።</p>
           </div>
         </div>
         <div class="feat-card">
@@ -740,10 +741,10 @@
         </summary>
         <div class="hash-row">
           <div>
-            <span class="hash-name">EthiopiaWormCleaner.bat (41,183 bytes)</span>
-            <span class="hash-code">dc1be7bcec10ef84268dffff13ecfcd0d38ef9cb891d4ccd17e292b3ecf10eb0</span>
+            <span class="hash-name">EthiopiaWormCleaner.bat (60,133 bytes)</span>
+            <span class="hash-code">96f25f5809d0b569b1f15351e4c3372c346c5b4e01080c32c584a8fc59f1dbb2</span>
           </div>
-          <button type="button" class="copy-btn" data-copy="dc1be7bcec10ef84268dffff13ecfcd0d38ef9cb891d4ccd17e292b3ecf10eb0">ቅዳ</button>
+          <button type="button" class="copy-btn" data-copy="96f25f5809d0b569b1f15351e4c3372c346c5b4e01080c32c584a8fc59f1dbb2">ቅዳ</button>
         </div>
       </details>
     </section>
@@ -751,7 +752,7 @@
 
   <footer>
     <div class="container">
-      <p>ከአንድ በላይ የWindows አካውንት ባለው ኮምፒውተር ላይ ሙሉ መከላከያ እንዲኖር በእያንዳንዱ አካውንት አንድ ጊዜ ያስኪዱት።</p>
+      <p>ይህ ማጽጃ በአንድ ኮምፒውተር ላይ ያሉ ሁሉንም የWindows ተጠቃሚ አካውንቶች እና የተሰኩ ፍላሾችን/ውጫዊ ሃርድ ዲስኮችን በአንድ ጊዜ ያጸዳል፣ ይጠብቃልም።</p>
     </div>
   </footer>
 
@@ -792,12 +793,14 @@
         lbImg.alt = btn.getAttribute('data-alt');
         lbCap.textContent = btn.getAttribute('data-alt');
         lb.classList.add('open');
+        document.body.style.overflow = 'hidden';
         lbClose.focus();
       });
     });
 
     function closeLightbox() {
       lb.classList.remove('open');
+      document.body.style.overflow = '';
       lbImg.removeAttribute('src');
       if (lastFocus) lastFocus.focus();
     }

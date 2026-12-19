@@ -44,8 +44,14 @@ func TestUpdateHostsContent(t *testing.T) {
 	if !changed {
 		t.Fatal("expected hosts content to change")
 	}
-	if !strings.Contains(updated, "0.0.0.0 "+WormC2Domain) {
-		t.Fatalf("expected C2 block line, got: %s", updated)
+	if !strings.Contains(updated, "0.0.0.0 "+WormC2Domain) || !strings.Contains(updated, ":: "+WormC2Domain) {
+		t.Fatalf("expected IPv4 + IPv6 C2 block lines, got: %s", updated)
+	}
+	if !IsHostsBlocked(updated) {
+		t.Fatal("expected IsHostsBlocked to return true")
+	}
+	if IsHostsBlocked("# 0.0.0.0 " + WormC2Domain + "\r\n# :: " + WormC2Domain) {
+		t.Fatal("commented lines must not count as blocked")
 	}
 	// Idempotent second call
 	_, changed2 := UpdateHostsContent(updated)

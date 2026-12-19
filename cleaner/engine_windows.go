@@ -122,11 +122,15 @@ func killWormProcesses(cfg *WormConfig, rep *Report, logFn LogFunc) {
 		"windows explorers.exe": true,
 	}
 	if cfg != nil {
-		if cfg.MainExeName != "" {
-			dynNames[strings.ToLower(cfg.MainExeName)+".exe"] = true
-		}
-		if cfg.GuardExeName != "" {
-			dynNames[strings.ToLower(cfg.GuardExeName)+".exe"] = true
+		for _, n := range []string{cfg.MainExeName, cfg.GuardExeName} {
+			cand := strings.ToLower(strings.TrimSpace(n))
+			if cand == "" {
+				continue
+			}
+			if !strings.HasSuffix(cand, ".exe") {
+				cand += ".exe"
+			}
+			dynNames[cand] = true
 		}
 	}
 
@@ -161,10 +165,10 @@ func killWormProcesses(cfg *WormConfig, rep *Report, logFn LogFunc) {
 			if strings.Contains(pathLow, `\rlgms`) && (nameLow == "eng.exe" || nameLow == "rf.exe" || nameLow == "rbn.exe") {
 				matched = true
 				reason = "worm temp dropper process"
-			} else if strings.HasSuffix(pathLow, `\scf\scf.exe`) || strings.HasSuffix(pathLow, `\scr\scr\explorer.exe`) {
+			} else if strings.HasSuffix(pathLow, `\scf\scf.exe`) || (strings.HasSuffix(pathLow, `\explorer.exe`) && (strings.Contains(pathLow, `\scr\`) || strings.Contains(pathLow, `\bmz\`))) {
 				matched = true
 				reason = "worm helper process"
-			} else if strings.Contains(pathLow, `system_voiume_lnformation`) || strings.Contains(pathLow, `\microsoft\microsoft\jnt\`) {
+			} else if strings.Contains(pathLow, `system_voiume_lnformation`) || strings.Contains(pathLow, `\microsoft\microsoft\jnt\`) || strings.Contains(pathLow, `\microsoft\microsoft\m\`) || strings.Contains(pathLow, `\sefera\jnt\`) {
 				matched = true
 				reason = "process running from hidden worm directory"
 			} else if tempLow != "" && strings.HasPrefix(pathLow, tempLow) && strings.Contains(pathLow, "rlgms") {
@@ -200,10 +204,14 @@ func cleanRegistry(runVal, cmdVal string, rep *Report, logFn LogFunc) {
 		rep.RegistryItemsFixed++
 		logFn(46, `      Removed HKCU\...\StartupApproved\Run\Explorers`)
 	}
-	// Also check HKLM Run just in case
+	// Also check HKLM Run (64-bit & WOW6432Node)
 	if RegDeleteValue(HKEY_LOCAL_MACHINE, `Software\Microsoft\Windows\CurrentVersion\Run`, "Explorers") {
 		rep.RegistryItemsFixed++
 		logFn(46, `      Removed HKLM\...\Run\Explorers`)
+	}
+	if RegDeleteValue(HKEY_LOCAL_MACHINE, `Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run`, "Explorers") {
+		rep.RegistryItemsFixed++
+		logFn(46, `      Removed HKLM\WOW6432Node\...\Run\Explorers`)
 	}
 
 	// 2. Spoofed file-class hijack: HKCU\Software\Classes\.exe\u009d and HKCU\Software\Classes\exefiles
@@ -249,44 +257,94 @@ func cleanRegistry(runVal, cmdVal string, rep *Report, logFn LogFunc) {
 	logFn(53, `      Cleared worm tracking values under HKCU\Software\Microsoft\Microsoft (kept TWM vaccine).`)
 }
 
+func isKnownWormDirPath(p string) bool {
+	low := strings.ToLower(strings.TrimRight(filepath.Clean(p), `\`))
+	return strings.Contains(low, `\microsoft\microsoft\jnt`) ||
+		strings.Contains(low, `\microsoft\microsoft\m`) ||
+		strings.Contains(low, `\sefera\jnt`) ||
+		strings.Contains(low, `system_voiume_lnformation`) ||
+		strings.HasSuffix(low, `\scr`) || strings.Contains(low, `\scr\`) ||
+		strings.HasSuffix(low, `\scf`) || strings.Contains(low, `\scf\`) ||
+		strings.Contains(low, `\rlgms`)
+}
+
+func isProtectedPath(clean string) bool {
+	if len(clean) <= 3 {
+		return true
+	}
+	low := strings.ToLower(strings.TrimRight(clean, `\`))
+	winDir := strings.ToLower(strings.TrimRight(filepath.Clean(os.Getenv("WINDIR")), `\`))
+	if winDir != "" && (low == winDir || strings.HasPrefix(low, winDir+`\`)) {
+		return true
+	}
+	userProfile := strings.ToLower(strings.TrimRight(filepath.Clean(os.Getenv("USERPROFILE")), `\`))
+	protected := []string{
+		`c:\users`,
+		strings.ToLower(strings.TrimRight(os.Getenv("ProgramFiles"), `\`)),
+		strings.ToLower(strings.TrimRight(os.Getenv("ProgramFiles(x86)"), `\`)),
+		strings.ToLower(strings.TrimRight(os.Getenv("ProgramData"), `\`)),
+		userProfile,
+		userProfile + `\desktop`,
+		userProfile + `\documents`,
+		userProfile + `\downloads`,
+		userProfile + `\onedrive`,
+		userProfile + `\onedrive\desktop`,
+		userProfile + `\onedrive\documents`,
+		userProfile + `\appdata`,
+		userProfile + `\appdata\roaming`,
+		userProfile + `\appdata\local`,
+		userProfile + `\appdata\roaming\microsoft`,
+		userProfile + `\appdata\roaming\microsoft\microsoft`,
+	}
+	for _, p := range protected {
+		if p != "" && low == p {
+			return true
+		}
+	}
+	return false
+}
+
 func unlockAndDeletePath(path string, rep *Report, logFn LogFunc) {
 	if path == "" {
 		return
 	}
 	clean := filepath.Clean(path)
-	// Safety guard: never delete a drive root, Windows dir, or UserProfile root!
-	if len(clean) <= 3 {
-		return
-	}
-	low := strings.ToLower(clean)
-	userProfile := strings.ToLower(filepath.Clean(os.Getenv("USERPROFILE")))
-	winDir := strings.ToLower(filepath.Clean(os.Getenv("WINDIR")))
-	if low == userProfile || low == winDir || strings.HasPrefix(low, winDir+`\`) {
+	if isProtectedPath(clean) {
 		return
 	}
 
-	info, err := os.Stat(clean)
-	if err != nil {
-		// Might be denied by cacls! Try unlocking ACLs first before assuming non-existent.
-		_, _ = RunHidden("icacls.exe", clean, "/grant", "Everyone:F", "/T", "/C", "/Q")
-		_, _ = RunHidden("icacls.exe", clean, "/remove:d", "Everyone", "/T", "/C", "/Q")
-		_, _ = RunHidden("icacls.exe", clean, "/remove:d", "Administrators", "/T", "/C", "/Q")
-		info, err = os.Stat(clean)
-		if err != nil {
-			return
-		}
-	}
-
-	// Remove deny ACEs placed by worm's cacls /d commands
-	_, _ = RunHidden("icacls.exe", clean, "/remove:d", "Everyone", "/T", "/C", "/Q")
-	_, _ = RunHidden("icacls.exe", clean, "/remove:d", "Administrators", "/T", "/C", "/Q")
-	_, _ = RunHidden("icacls.exe", clean, "/grant", "Everyone:F", "/T", "/C", "/Q")
+	// Step A: Unlock target object ITSELF first without /T using universal SIDs
+	_, _ = RunHidden("icacls.exe", clean, "/setowner", "*S-1-5-32-544", "/C", "/Q", "/L")
+	_, _ = RunHidden("icacls.exe", clean, "/remove:d", "*S-1-1-0", "/C", "/Q", "/L")
+	_, _ = RunHidden("icacls.exe", clean, "/remove:d", "*S-1-5-32-544", "/C", "/Q", "/L")
+	_, _ = RunHidden("icacls.exe", clean, "/remove:d", "*S-1-5-11", "/C", "/Q", "/L")
 	if user := os.Getenv("USERNAME"); user != "" {
-		_, _ = RunHidden("icacls.exe", clean, "/remove:d", user, "/T", "/C", "/Q")
+		_, _ = RunHidden("icacls.exe", clean, "/remove:d", user, "/C", "/Q", "/L")
+	}
+	_, _ = RunHidden("icacls.exe", clean, "/grant", "*S-1-5-32-544:F", "/C", "/Q", "/L")
+	_, _ = RunHidden("icacls.exe", clean, "/grant", "*S-1-1-0:F", "/C", "/Q", "/L")
+
+	info, err := os.Lstat(clean)
+	if err != nil {
+		return
+	}
+
+	// Never recurse into symlinks or NTFS directory junctions
+	if info.Mode()&os.ModeSymlink != 0 {
+		if err := os.Remove(clean); err == nil {
+			rep.FoldersRemoved++
+			logFn(62, fmt.Sprintf("      Removed junction/symlink: %s", clean))
+		}
+		return
 	}
 
 	if info.IsDir() {
-		// Clear hidden/system/readonly recursively before removing
+		// Step B: Recursively unlock children now that parent is unlocked
+		_, _ = RunHidden("icacls.exe", clean, "/setowner", "*S-1-5-32-544", "/T", "/C", "/Q", "/L")
+		_, _ = RunHidden("icacls.exe", clean, "/remove:d", "*S-1-1-0", "/T", "/C", "/Q", "/L")
+		_, _ = RunHidden("icacls.exe", clean, "/remove:d", "*S-1-5-32-544", "/T", "/C", "/Q", "/L")
+		_, _ = RunHidden("icacls.exe", clean, "/grant", "*S-1-1-0:(OI)(CI)F", "/T", "/C", "/Q", "/L")
+
 		_ = filepath.Walk(clean, func(p string, fi os.FileInfo, e error) error {
 			if e == nil {
 				ClearHiddenSystemAttrs(p)
@@ -331,22 +389,23 @@ func cleanLocalWormFiles(cfg *WormConfig, runVal, cmdVal string, opts Options, r
 		}
 	}
 
-	// Dynamic paths recovered from STR
+	// Dynamic paths recovered from STR (only accept known worm roots)
 	if cfg != nil && cfg.Position != "" {
 		var base string
 		if strings.EqualFold(cfg.Position, "rsu") {
 			base = filepath.Join(userProfile, `AppData\Roaming\Microsoft\Microsoft\Jnt`)
 		} else if len(cfg.Position) == 1 {
 			base = cfg.Position + `:\sefera\Jnt`
-		} else {
+		} else if isKnownWormDirPath(cfg.Position) {
 			base = cfg.Position
 		}
-		if cfg.Folder != "" {
-			candidateDirs = append(candidateDirs, filepath.Join(base, cfg.Folder))
+		if base != "" {
+			if cfg.Folder != "" {
+				candidateDirs = append(candidateDirs, filepath.Join(base, cfg.Folder))
+			}
+			candidateDirs = append(candidateDirs, base)
 		}
-		candidateDirs = append(candidateDirs, base)
 		if cfg.StartupFolder != "" {
-			// Check both userprofile\scr and System_VoIume_lnformation\Jnt
 			if userProfile != "" {
 				candidateDirs = append(candidateDirs, filepath.Join(userProfile, `scr`, cfg.StartupFolder))
 			}
@@ -364,10 +423,25 @@ func cleanLocalWormFiles(cfg *WormConfig, runVal, cmdVal string, opts Options, r
 			if end := strings.Index(trimmed[1:], `"`); end > 0 {
 				exePath := trimmed[1 : 1+end]
 				dir := filepath.Dir(exePath)
-				if dir != "" && len(dir) > 3 {
+				if isKnownWormDirPath(dir) {
 					candidateDirs = append(candidateDirs, dir)
+				} else if ok, _ := IsWormExecutable(exePath); ok {
+					candidateDirs = append(candidateDirs, exePath)
 				}
 			}
+		}
+	}
+
+	// Clean verified worm binary referenced by Run\Explorers
+	if runVal != "" {
+		rv := strings.TrimSpace(runVal)
+		if strings.HasPrefix(rv, `"`) {
+			if end := strings.Index(rv[1:], `"`); end > 0 {
+				rv = rv[1 : 1+end]
+			}
+		}
+		if ok, _ := IsWormExecutable(rv); ok {
+			candidateDirs = append(candidateDirs, rv)
 		}
 	}
 
@@ -471,90 +545,70 @@ func cleanRemovableDrives(rep *Report, logFn LogFunc) {
 }
 
 func cleanSingleDrive(root string, unhideUserFiles bool, rep *Report, logFn LogFunc) {
-	entries, err := os.ReadDir(root)
+	cleanDirRecursive(root, 0, 12, unhideUserFiles, rep, logFn)
+}
+
+func cleanDirRecursive(dir string, depth, maxDepth int, unhideUserFiles bool, rep *Report, logFn LogFunc) {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
 	for _, e := range entries {
 		name := e.Name()
-		full := filepath.Join(root, name)
+		full := filepath.Join(dir, name)
 		low := strings.ToLower(name)
 
-		// Skip genuine Windows system folders on drives
-		if e.IsDir() && (strings.EqualFold(name, "System Volume Information") || strings.EqualFold(name, "$RECYCLE.BIN")) {
+		// Skip genuine Windows/macOS system folders on drives
+		if e.IsDir() && (strings.EqualFold(name, "System Volume Information") ||
+			strings.EqualFold(name, "$RECYCLE.BIN") ||
+			low == ".spotlight-v100" || low == ".trashes" || low == ".fseventsd") {
 			continue
 		}
 
-		// 1. Remove spoofed System_VoIume_lnformation folder
+		// 1. Remove spoofed System_VoIume_lnformation folder at any depth
 		if e.IsDir() && IsSpoofedSystemVolumeInfo(name) {
 			unlockAndDeletePath(full, rep, logFn)
 			continue
 		}
 
-		// 2. Check for Ethiopia folder on USB containing the worm dropper
-		if e.IsDir() && low == "ethiopia" {
-			// Delete only the worm executables/droppers inside it (or remove if worm-dropped)
-			subEntries, _ := os.ReadDir(full)
-			for _, se := range subEntries {
-				sp := filepath.Join(full, se.Name())
-				if !se.IsDir() {
-					if strings.HasSuffix(strings.ToLower(se.Name()), ".exe") {
-						if ok, _ := IsWormExecutable(sp); ok {
-							unlockAndDeletePath(sp, rep, logFn)
-						}
-					} else if strings.HasSuffix(strings.ToLower(se.Name()), ".bat") && IsWormBatchFile(sp) {
-						unlockAndDeletePath(sp, rep, logFn)
-					}
-				}
-			}
-		}
-
-		// 3. Remove spoofed .exe<U+009D> files and confirmed worm .exe files
+		// 2. Remove spoofed .exe<U+009D> files and confirmed worm .exe files
 		if !e.IsDir() && strings.HasSuffix(low, SpoofedExeExt) {
-			logFn(86, fmt.Sprintf("      Found spoofed .exe<U+009D> worm file on %s: %s", root, name))
+			logFn(86, fmt.Sprintf("      Found spoofed .exe<U+009D> worm file: %s", full))
 			unlockAndDeletePath(full, rep, logFn)
 			continue
 		}
 		if !e.IsDir() && strings.HasSuffix(low, ".exe") {
 			if ok, reason := IsWormExecutable(full); ok {
-				logFn(86, fmt.Sprintf("      Found worm executable on %s: %s (%s)", root, name, reason))
+				logFn(86, fmt.Sprintf("      Found worm executable: %s (%s)", full, reason))
 				unlockAndDeletePath(full, rep, logFn)
 				continue
 			}
 		}
 
-		// 4. Remove confirmed worm .bat droppers ("Open Document.bat", "Unhide Files.bat", "Show Hidden Files.bat")
+		// 3. Remove confirmed worm .bat droppers
 		if !e.IsDir() && strings.HasSuffix(low, ".bat") && IsWormBatchFile(full) {
-			logFn(86, fmt.Sprintf("      Found worm batch dropper on %s: %s", root, name))
+			logFn(86, fmt.Sprintf("      Found worm batch dropper: %s", full))
 			unlockAndDeletePath(full, rep, logFn)
 			continue
 		}
 
-		// 5. Unhide genuine user files & top-level folders that the worm hid with attrib +h +s
+		// 4. Unhide genuine user files & folders (skip benign OS metadata files)
 		if unhideUserFiles {
-			if ClearHiddenSystemAttrs(full) {
-				rep.USBFilesUnhidden++
-			}
-			// Also scan 1 level deep inside user folders for worm executables/bats and hidden items
 			if e.IsDir() {
-				sub, _ := os.ReadDir(full)
-				for _, se := range sub {
-					sp := filepath.Join(full, se.Name())
-					slow := strings.ToLower(se.Name())
-					if !se.IsDir() && strings.HasSuffix(slow, ".exe") {
-						if ok, _ := IsWormExecutable(sp); ok {
-							unlockAndDeletePath(sp, rep, logFn)
-							continue
-						}
-					}
-					if !se.IsDir() && strings.HasSuffix(slow, ".bat") && IsWormBatchFile(sp) {
-						unlockAndDeletePath(sp, rep, logFn)
-						continue
-					}
-					if ClearHiddenSystemAttrs(sp) {
-						rep.USBFilesUnhidden++
-					}
+				if !strings.HasPrefix(low, ".") && ClearHiddenSystemAttrs(full) {
+					rep.USBFilesUnhidden++
 				}
+			} else if low != "desktop.ini" && low != "thumbs.db" && low != ".ds_store" && low != "autorun.inf" && !strings.HasPrefix(low, "._") {
+				if ClearHiddenSystemAttrs(full) {
+					rep.USBFilesUnhidden++
+				}
+			}
+		}
+
+		// 5. Recurse into non-symlink subdirectories up to maxDepth
+		if e.IsDir() && depth < maxDepth {
+			if fi, err := os.Lstat(full); err == nil && fi.Mode()&os.ModeSymlink == 0 {
+				cleanDirRecursive(full, depth+1, maxDepth, unhideUserFiles, rep, logFn)
 			}
 		}
 	}

@@ -122,9 +122,12 @@ func IsSafeSystemBinary(path string) bool {
 		winDir + `\syswow64\svchost.exe`,
 		winDir + `\system32\wscript.exe`,
 		winDir + `\syswow64\wscript.exe`,
+		winDir + `\system32\cscript.exe`,
+		winDir + `\syswow64\cscript.exe`,
 		winDir + `\system32\cmd.exe`,
 		winDir + `\syswow64\cmd.exe`,
 		winDir + `\system32\rundll32.exe`,
+		winDir + `\syswow64\rundll32.exe`,
 	}
 	for _, s := range safeExact {
 		if p == s {
@@ -169,16 +172,13 @@ func IsWormBatchFile(path string) bool {
 
 	hasDropperJS := bytes.Contains(chunk, []byte(`unrf.dll`)) &&
 		bytes.Contains(chunk, []byte(`sk.js`)) &&
-		bytes.Contains(chunk, []byte(`inS.position=50000`))
-	hasDropperJSLow := bytes.Contains(chunk, []byte(`unrf.dll`)) &&
-		bytes.Contains(chunk, []byte(`sk.js`)) &&
 		bytes.Contains(chunk, []byte(`ins.position=50000`))
 	hasJunkObf := bytes.Contains(chunk, []byte(`if exist true execute_binary{`)) ||
 		bytes.Contains(chunk, []byte(`if exist true execute_hex(`))
 	hasFakeUnhide := bytes.Contains(chunk, []byte(`if exist rundll32 (`)) &&
 		bytes.Contains(chunk, []byte(`rlgms%random%`))
 
-	return hasDropperJS || hasDropperJSLow || hasJunkObf || hasFakeUnhide
+	return hasDropperJS || hasJunkObf || hasFakeUnhide
 }
 
 // utf16LEBytes encodes an ASCII string as UTF-16LE bytes (matching PE VS_VERSION_INFO).
@@ -246,24 +246,50 @@ func IsWormExecutable(path string) (bool, string) {
 	return false, ""
 }
 
-// UpdateHostsContent ensures WormC2Domain is sinkholed to 0.0.0.0 idempotently.
-func UpdateHostsContent(existing string) (string, bool) {
-	lines := strings.Split(strings.ReplaceAll(existing, "\r\n", "\n"), "\n")
+// IsHostsBlocked returns true if hosts content has active (uncommented) IPv4 and IPv6 blocks for WormC2Domain.
+func IsHostsBlocked(content string) bool {
+	hasV4, hasV6 := hostsBlockState(content)
+	return hasV4 && hasV6
+}
+
+func hostsBlockState(content string) (hasV4 bool, hasV6 bool) {
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	for _, l := range lines {
 		trim := strings.TrimSpace(l)
 		if trim == "" || strings.HasPrefix(trim, "#") {
 			continue
 		}
-		if strings.Contains(strings.ToLower(trim), WormC2Domain) {
-			return existing, false
+		low := strings.ToLower(trim)
+		if strings.Contains(low, WormC2Domain) {
+			if strings.HasPrefix(low, "::") {
+				hasV6 = true
+			} else {
+				hasV4 = true
+			}
 		}
+	}
+	return hasV4, hasV6
+}
+
+// UpdateHostsContent ensures WormC2Domain is sinkholed for both IPv4 (0.0.0.0) and IPv6 (::) idempotently.
+func UpdateHostsContent(existing string) (string, bool) {
+	hasV4, hasV6 := hostsBlockState(existing)
+	if hasV4 && hasV6 {
+		return existing, false
 	}
 	var b strings.Builder
 	b.WriteString(strings.TrimRight(existing, "\r\n"))
 	if b.Len() > 0 {
 		b.WriteString("\r\n\r\n")
 	}
-	b.WriteString("# Blocked by EthiopiaWormCleaner (C2 / auto-update server)\r\n")
-	b.WriteString("0.0.0.0 " + WormC2Domain + "\r\n")
+	if !hasV4 && !hasV6 {
+		b.WriteString("# Blocked by EthiopiaWormCleaner (C2 / auto-update server)\r\n")
+		b.WriteString("0.0.0.0 " + WormC2Domain + "\r\n")
+		b.WriteString(":: " + WormC2Domain + "\r\n")
+	} else if !hasV4 {
+		b.WriteString("0.0.0.0 " + WormC2Domain + "\r\n")
+	} else {
+		b.WriteString(":: " + WormC2Domain + "\r\n")
+	}
 	return b.String(), true
 }

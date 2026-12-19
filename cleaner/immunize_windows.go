@@ -50,9 +50,7 @@ func CheckImmunizationStatus() (twmActive bool, hostsBlocked bool, ifeoActive bo
 	}
 	hostsPath := hostsFilePath()
 	if data, err := os.ReadFile(hostsPath); err == nil {
-		if strings.Contains(strings.ToLower(string(data)), WormC2Domain) {
-			hostsBlocked = true
-		}
+		hostsBlocked = IsHostsBlocked(string(data))
 	}
 	if dbg, ok := RegReadString(HKEY_LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\svcnost.exe`, "Debugger"); ok && dbg != "" {
 		ifeoActive = true
@@ -81,30 +79,40 @@ func ApplyFullImmunization(rep *Report, logFn LogFunc) {
 		rep.Errors = append(rep.Errors, fmt.Sprintf("TWM vaccine failed: %v", err))
 	}
 
-	// Layer 2: Sinkhole C2 & /DPU auto-update domain in Windows hosts file
+	// Layer 2: Sinkhole C2 & /DPU auto-update domain (IPv4 + IPv6) in Windows hosts file
 	hostsPath := hostsFilePath()
-	existingBytes, _ := os.ReadFile(hostsPath)
-	updated, changed := UpdateHostsContent(string(existingBytes))
-	if !changed {
-		okCount++
-		logFn(93, fmt.Sprintf("      [Protection 2/4] C2 domain %s already blocked in hosts file.", WormC2Domain))
+	ClearHiddenSystemAttrs(hostsPath)
+	existingBytes, readErr := os.ReadFile(hostsPath)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		rep.Errors = append(rep.Errors, fmt.Sprintf("Could not read hosts file: %v", readErr))
+		logFn(93, fmt.Sprintf("      [Protection 2/4] Warning: could not read hosts file (%v); skipped to avoid data loss.", readErr))
 	} else {
-		ClearHiddenSystemAttrs(hostsPath)
-		if err := os.WriteFile(hostsPath, []byte(updated), 0644); err == nil {
+		updated, changed := UpdateHostsContent(string(existingBytes))
+		if !changed {
 			okCount++
-			logFn(93, fmt.Sprintf("      [Protection 2/4] Blocked C2/update server (%s) in Windows hosts file.", WormC2Domain))
+			logFn(93, fmt.Sprintf("      [Protection 2/4] C2 domain %s already blocked (IPv4 + IPv6) in hosts file.", WormC2Domain))
 		} else {
-			rep.Errors = append(rep.Errors, fmt.Sprintf("Could not update hosts file: %v", err))
-			logFn(93, fmt.Sprintf("      [Protection 2/4] Warning: could not update hosts file (%v).", err))
+			if err := os.WriteFile(hostsPath, []byte(updated), 0644); err == nil {
+				okCount++
+				_, _ = RunHidden("ipconfig.exe", "/flushdns")
+				logFn(93, fmt.Sprintf("      [Protection 2/4] Blocked C2/update server (%s, IPv4 + IPv6) in Windows hosts file.", WormC2Domain))
+			} else {
+				rep.Errors = append(rep.Errors, fmt.Sprintf("Could not update hosts file: %v", err))
+				logFn(93, fmt.Sprintf("      [Protection 2/4] Warning: could not update hosts file (%v).", err))
+			}
 		}
 	}
 
-	// Layer 3: IFEO Debugger blocks for distinctive worm process names
+	// Layer 3: IFEO Debugger blocks for distinctive worm process names (full path prevents local hijack)
+	winDir := os.Getenv("WINDIR")
+	if winDir == "" {
+		winDir = `C:\Windows`
+	}
+	systrayPath := filepath.Join(winDir, `System32\systray.exe`)
 	ifeoBlocked := 0
 	for _, exeName := range BlockedIFEONames {
 		key := `SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\` + exeName
-		// systray.exe is a built-in benign Windows stub that exits immediately with no UI.
-		if err := RegWriteString(HKEY_LOCAL_MACHINE, key, "Debugger", "systray.exe"); err == nil {
+		if err := RegWriteString(HKEY_LOCAL_MACHINE, key, "Debugger", systrayPath); err == nil {
 			ifeoBlocked++
 		}
 	}
