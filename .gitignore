@@ -1,0 +1,8 @@
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/
+
+# Keep dist/ binaries tracked so Vercel serves them directly!

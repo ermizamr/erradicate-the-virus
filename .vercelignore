@@ -1,0 +1,11 @@
+# Deploy ONLY public website assets (index.html, images/, dist/, vercel.json) to Vercel.
+# Exclude all source code, scripts, manifests, docs, and git metadata from public hosting.
+cleaner/
+tools/
+*.go
+*.mod
+*.syso
+*.manifest
+README.md
+.gitignore
+.git
