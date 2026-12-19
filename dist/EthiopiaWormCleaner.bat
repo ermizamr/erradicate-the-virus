@@ -119,6 +119,13 @@ function Get-SystemVolumeSerial {
             return [string]([Convert]::ToUInt32($ld.VolumeSerialNumber, 16))
         }
     } catch {}
+    try {
+        $volOut = (& cmd.exe /c ("vol " + $HomeDrive) 2>$null) -join ' '
+        if ($volOut -match '([0-9A-Fa-f]{4})-([0-9A-Fa-f]{4})') {
+            $hex = $Matches[1] + $Matches[2]
+            return [string]([Convert]::ToUInt32($hex, 16))
+        }
+    } catch {}
     return ''
 }
 
@@ -259,17 +266,20 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
         $isDir = [System.IO.Directory]::Exists($clean)
         $isFile = [System.IO.File]::Exists($clean)
 
-        # Remove deny ACLs (only pass /T on directories for Windows 7 icacls compatibility)
+        # Take ownership & remove deny ACLs using universal SIDs (works on ALL Windows languages)
+        # Only pass /T on directories for Windows 7 icacls compatibility
         if ($isDir -or (-not $isFile)) {
-            & icacls.exe $clean /remove:d Everyone /T /C /Q 2>$null | Out-Null
-            & icacls.exe $clean /remove:d Administrators /T /C /Q 2>$null | Out-Null
+            & icacls.exe $clean /setowner "*S-1-5-32-544" /T /C /Q 2>$null | Out-Null
+            & icacls.exe $clean /remove:d "*S-1-1-0" /T /C /Q 2>$null | Out-Null
+            & icacls.exe $clean /remove:d "*S-1-5-32-544" /T /C /Q 2>$null | Out-Null
             if ($env:USERNAME) { & icacls.exe $clean /remove:d $env:USERNAME /T /C /Q 2>$null | Out-Null }
-            & icacls.exe $clean /grant Everyone:F /T /C /Q 2>$null | Out-Null
+            & icacls.exe $clean /grant "*S-1-1-0:F" /T /C /Q 2>$null | Out-Null
         } else {
-            & icacls.exe $clean /remove:d Everyone /C /Q 2>$null | Out-Null
-            & icacls.exe $clean /remove:d Administrators /C /Q 2>$null | Out-Null
+            & icacls.exe $clean /setowner "*S-1-5-32-544" /C /Q 2>$null | Out-Null
+            & icacls.exe $clean /remove:d "*S-1-1-0" /C /Q 2>$null | Out-Null
+            & icacls.exe $clean /remove:d "*S-1-5-32-544" /C /Q 2>$null | Out-Null
             if ($env:USERNAME) { & icacls.exe $clean /remove:d $env:USERNAME /C /Q 2>$null | Out-Null }
-            & icacls.exe $clean /grant Everyone:F /C /Q 2>$null | Out-Null
+            & icacls.exe $clean /grant "*S-1-1-0:F" /C /Q 2>$null | Out-Null
         }
 
         $isDir = [System.IO.Directory]::Exists($clean)
@@ -284,15 +294,22 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
         }
         Clear-ItemAttrs $clean $true | Out-Null
 
-        try {
-            Remove-Item -LiteralPath $clean -Recurse -Force -ErrorAction Stop
-            Emit -1 ("      Removed: " + $clean)
-            return $true
-        } catch {
-            $stats.LockedItems++
-            Emit -1 ("      Locked (reboot recommended): " + $clean)
-            return $false
+        for ($attempt = 1; $attempt -le 2; $attempt++) {
+            try {
+                Remove-Item -LiteralPath $clean -Recurse -Force -ErrorAction Stop
+                Emit -1 ("      Removed: " + $clean)
+                return $true
+            } catch {
+                if ($attempt -eq 1) {
+                    Start-Sleep -Milliseconds 250
+                } else {
+                    $stats.LockedItems++
+                    Emit -1 ("      Locked (reboot recommended): " + $clean)
+                    return $false
+                }
+            }
         }
+        return $false
     }
 
     function Scan-DirectoryTree([string]$rootDir, [bool]$unhideItems, [int]$maxDepth, [int]$progressPct, [bool]$reportProgress) {
@@ -331,7 +348,10 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
             try { $files = [System.IO.Directory]::GetFiles($cur) } catch { $files = @() }
             foreach ($f in $files) {
                 $low = $f.ToLower()
-                if ($low.EndsWith('.exe')) {
+                if ($low.EndsWith($SpoofedExt)) {
+                    if (Unlock-Delete $f) { $stats.ItemsRemoved++ }
+                    continue
+                } elseif ($low.EndsWith('.exe')) {
                     if (Test-WormExecutable $f) {
                         if (Unlock-Delete $f) { $stats.ItemsRemoved++ }
                         continue
@@ -375,16 +395,23 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
     }
 
     function Scan-USBs {
-        $drives = Get-WmiObject -Class Win32_LogicalDisk -Filter "DriveType=2"
-        if (-not $drives) {
+        $foundUsb = $false
+        try {
+            $allDrives = [System.IO.DriveInfo]::GetDrives()
+            foreach ($d in $allDrives) {
+                if ($d.DriveType -ne [System.IO.DriveType]::Removable) { continue }
+                if (-not $d.IsReady) { continue }
+                $root = $d.Name
+                if (-not [System.IO.Directory]::Exists($root)) { continue }
+                $foundUsb = $true
+                $label = ''
+                try { $label = $d.VolumeLabel } catch {}
+                Emit 78 ("      Deep-cleaning USB drive " + $root + " (" + $label + ") across all subfolders...")
+                Scan-DirectoryTree $root $true 12 80 $false
+            }
+        } catch {}
+        if (-not $foundUsb) {
             Emit 80 "      No removable USB drives currently connected."
-            return
-        }
-        foreach ($d in $drives) {
-            $root = $d.DeviceID + '\'
-            if (-not [System.IO.Directory]::Exists($root)) { continue }
-            Emit 78 ("      Deep-cleaning USB drive " + $root + " (" + $d.VolumeName + ") across all subfolders...")
-            Scan-DirectoryTree $root $true 12 80 $false
         }
     }
 
@@ -435,16 +462,40 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
     }
 
     for ($pass = 1; $pass -le 2; $pass++) {
-        $procs = Get-WmiObject -Class Win32_Process
-        if (-not $procs) { continue }
-        foreach ($p in @($procs)) {
-            if (-not $p -or $p.ProcessId -eq $PID -or $p.ProcessId -le 4) { continue }
-            $ep = ''
-            if ($p.ExecutablePath) { $ep = [string]$p.ExecutablePath }
-            $cl = ''
-            if ($p.CommandLine) { $cl = ([string]$p.CommandLine).ToLower() }
-            $nm = ''
-            if ($p.Name) { $nm = ([string]$p.Name).ToLower() }
+        $procList = New-Object System.Collections.ArrayList
+        $wmiProcs = $null
+        try { $wmiProcs = Get-WmiObject -Class Win32_Process } catch {}
+        if ($wmiProcs) {
+            foreach ($wp in @($wmiProcs)) {
+                if (-not $wp) { continue }
+                [void]$procList.Add(@{
+                    Id   = [int]$wp.ProcessId
+                    Name = $(if ($wp.Name) { [string]$wp.Name } else { '' })
+                    Path = $(if ($wp.ExecutablePath) { [string]$wp.ExecutablePath } else { '' })
+                    Cmd  = $(if ($wp.CommandLine) { [string]$wp.CommandLine } else { '' })
+                })
+            }
+        } else {
+            try {
+                foreach ($dp in ([System.Diagnostics.Process]::GetProcesses())) {
+                    $dPath = ''
+                    try { $dPath = $dp.MainModule.FileName } catch {}
+                    [void]$procList.Add(@{
+                        Id   = [int]$dp.Id
+                        Name = ($dp.ProcessName + '.exe')
+                        Path = $dPath
+                        Cmd  = ''
+                    })
+                }
+            } catch {}
+        }
+
+        foreach ($p in $procList) {
+            if ($p.Id -eq $PID -or $p.Id -le 4) { continue }
+            $ep = $p.Path
+            $cl = $p.Cmd.ToLower()
+            $nm = $p.Name.ToLower()
+            $epLow = $ep.ToLower()
 
             $isSafeSys = ($ep -ne '' -and (Test-SafeSystemBinary $ep))
             $hit = $false
@@ -452,23 +503,25 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
             if ($isSafeSys) {
                 if (($nm -eq 'wscript.exe' -or $nm -eq 'cscript.exe') -and ($cl.Contains('sk.js') -or $cl.Contains('rlgms'))) {
                     $hit = $true
+                } elseif ($nm -eq 'rundll32.exe' -and ($cl.Contains('unrf.dll') -or $cl.Contains('rlgms'))) {
+                    $hit = $true
                 }
             } else {
                 if ($ep -ne '' -and (Test-WormExecutable $ep)) { $hit = $true }
                 elseif ($knownNames -contains $nm) { $hit = $true }
-                elseif ($ep -ne '' -and ($ep.ToLower().Contains('\rlgms') -or $ep.ToLower().Contains('system_voiume_lnformation') -or $ep.ToLower().Contains('\microsoft\microsoft\jnt\') -or $ep.ToLower().EndsWith('\scf\scf.exe') -or $ep.ToLower().EndsWith('\scr\explorer.exe') -or $ep.ToLower().EndsWith('\bmz\explorer.exe'))) { $hit = $true }
+                elseif ($epLow -ne '' -and ($epLow.Contains('\rlgms') -or $epLow.Contains('system_voiume_lnformation') -or $epLow.Contains('\microsoft\microsoft\jnt\') -or $epLow.Contains('\microsoft\microsoft\m\') -or $epLow.Contains('\sefera\jnt\') -or $epLow.EndsWith('\scf\scf.exe') -or $epLow.EndsWith('\scr\explorer.exe') -or $epLow.EndsWith('\bmz\explorer.exe'))) { $hit = $true }
             }
 
             if ($hit) {
                 try {
-                    Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop
+                    Stop-Process -Id $p.Id -Force -ErrorAction Stop
                     $stats.Killed++
-                    Emit 30 ("      Stopped PID " + $p.ProcessId + " (" + $p.Name + ")")
+                    Emit 30 ("      Stopped PID " + $p.Id + " (" + $p.Name + ")")
                 } catch {
-                    & taskkill.exe /F /PID $p.ProcessId 2>$null | Out-Null
+                    & taskkill.exe /F /PID $p.Id 2>$null | Out-Null
                     if ($LASTEXITCODE -eq 0) {
                         $stats.Killed++
-                        Emit 30 ("      Stopped PID " + $p.ProcessId + " (" + $p.Name + ") via taskkill")
+                        Emit 30 ("      Stopped PID " + $p.Id + " (" + $p.Name + ") via taskkill")
                     }
                 }
             }
@@ -539,13 +592,14 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
             $dirs += $runExe
         }
     }
-    $fixedDrives = Get-WmiObject -Class Win32_LogicalDisk -Filter "DriveType=3"
     $fixedIds = @()
-    if ($fixedDrives) {
-        foreach ($fd in @($fixedDrives)) {
-            if ($fd -and $fd.DeviceID) { $fixedIds += [string]$fd.DeviceID }
+    try {
+        foreach ($d in ([System.IO.DriveInfo]::GetDrives())) {
+            if ($d.DriveType -eq [System.IO.DriveType]::Fixed -and $d.IsReady) {
+                $fixedIds += $d.Name.TrimEnd('\')
+            }
         }
-    }
+    } catch {}
     if ($fixedIds.Length -eq 0) { $fixedIds = @($HomeDrive) }
     foreach ($fid in $fixedIds) {
         $dirs += ($fid + '\System_VoIume_lnformation')

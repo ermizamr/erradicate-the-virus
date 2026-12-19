@@ -509,7 +509,12 @@ func cleanSingleDrive(root string, unhideUserFiles bool, rep *Report, logFn LogF
 			}
 		}
 
-		// 3. Remove confirmed worm .exe files (including "More documents   .exe", "Files.exe", "FoIder.exe", "FiIe.exe", spoofed folder exes)
+		// 3. Remove spoofed .exe<U+009D> files and confirmed worm .exe files
+		if !e.IsDir() && strings.HasSuffix(low, SpoofedExeExt) {
+			logFn(86, fmt.Sprintf("      Found spoofed .exe<U+009D> worm file on %s: %s", root, name))
+			unlockAndDeletePath(full, rep, logFn)
+			continue
+		}
 		if !e.IsDir() && strings.HasSuffix(low, ".exe") {
 			if ok, reason := IsWormExecutable(full); ok {
 				logFn(86, fmt.Sprintf("      Found worm executable on %s: %s (%s)", root, name, reason))
