@@ -356,6 +356,34 @@
       grid-template-columns: repeat(2, 1fr);
       gap: 14px;
     }
+    .about-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+    }
+    .about-intro {
+      margin: 0 0 18px;
+      color: var(--text);
+      font-size: 0.96rem;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border-soft);
+    }
+    .about-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 16px 22px;
+    }
+    .about-item h3 {
+      margin: 0 0 5px;
+      font-size: 0.96rem;
+      color: var(--ink);
+    }
+    .about-item p {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
     .feat-card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -482,7 +510,7 @@
     }
 
     @media (max-width: 760px) {
-      .hero-gallery, .steps-grid, .feat-grid { grid-template-columns: 1fr; }
+      .hero-gallery, .steps-grid, .feat-grid, .about-grid { grid-template-columns: 1fr; }
     }
     @media (max-width: 560px) {
       .hero { padding: 20px 0 18px; }
@@ -626,6 +654,33 @@
           <div class="step-num">3</div>
           <h3>&ldquo;Clean &amp; Protect PC&rdquo; ይጫኑ</h3>
           <p>ሙሉ ሃርድ ዲስክ ለመፈተሽ <strong>Deep Clean</strong> መምረጥ ይችላሉ። ከዚያ ጥቂት ሰከንዶች ጠብቀው ጨርሰዋል።</p>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="about-title">
+      <h2 id="about-title" class="section-title">ስለዚህ ቫይረስ ማወቅ ያለብዎት</h2>
+      <div class="about-box">
+        <p class="about-intro">
+          ይህ &laquo;Ethiopia&raquo; ወይም &laquo;Open Document&raquo; በመባል የሚታወቀው ቫይረስ በዋናነት በፍላሽ (USB) እና በሚሞሪ ካርድ አማካኝነት ከኮምፒውተር ወደ ኮምፒውተር የሚዛመት የWindows ቫይረስ (USB Worm) ነው። በተበከሉ ኮምፒውተሮች ላይ ቀይ ቀለም ያላቸውን የአማርኛ ገጾች በራሱ እየከፈተ የሚያስቸግር ሲሆን፣ በቀላሉ እንዳይጠፋ ራሱን በጥልቀት ይደብቃል።
+        </p>
+        <div class="about-grid">
+          <div class="about-item">
+            <h3>እንዴት ይገባል? እንዴትስ ይዛመታል?</h3>
+            <p>የተበከለ ፍላሽ ሲሰኩ እውነተኛ ፋይሎችዎን ደብቆ በምትኩ &laquo;Open Document.bat&raquo;፣ &laquo;Unhide Files.bat&raquo; ወይም &laquo;More documents .exe&raquo; የሚሉ አታላይ ፋይሎችን ያስቀምጣል። ከእነዚህ አንዱን በስህተት ሲከፍቱ ቫይረሱ ወደ ኮምፒውተርዎ ይገባል፤ ከዚያ በኋላ የሚሰካ ማንኛውንም ሌላ ፍላሽም በራሱ እየበከለ ያሰራጫል።</p>
+          </div>
+          <div class="about-item">
+            <h3>ለምን በቀላሉ አይጠፋም?</h3>
+            <p>በዴስክቶፕ ላይ የሚታየውን &laquo;Ethiopia&raquo; ፎልደር ቢያጠፉትም ቫይረሱ አይጠፋም። ራሱን በWindows ስርዓት ውስጥ በተቆለፉ እና በተደበቁ ፎልደሮች ውስጥ ያስቀምጣል፣ ኮምፒውተሩ ሲከፈት አብሮ እንዲነሳ ያደርጋል፣ እንዲሁም የWindows Defender እና የSmadav ጸረ-ቫይረስ ጥበቃን ለማለፍ ይሞክራል።</p>
+          </div>
+          <div class="about-item">
+            <h3>የግል ፋይሎቼን ወይም ፓስወርዴን ይሰርቃል?</h3>
+            <p>ቫይረሱ ፎቶዎችዎን፣ ሰነዶችዎን ወይም የይለፍ ቃሎችዎን (Password) አይሰርቅም፣ አያጠፋምም፤ ሆኖም የፍላሽ ፋይሎችዎን ስለሚደብቅ የጠፉ ሊመስሉ ይችላሉ። ይህ ማጽጃ የተደበቁትን ፋይሎችዎን በሙሉ ሳይጎዳ ወደ ነበሩበት ይመልሳል።</p>
+          </div>
+          <div class="about-item">
+            <h3>ለምን ሙሉ በሙሉ ማጥፋት እና ማገድ ያስፈልጋል?</h3>
+            <p>ቫይረሱ ከውጭ ሰርቨር ጋር በመገናኘት ተጨማሪ ፕሮግራሞችን በድብቅ የማውረድና የማስኬድ አቅም (Auto-Update) ስላለው በኮምፒውተርዎ ላይ መቆየቱ አደገኛ ነው። ይህ ማጽጃ ቫይረሱን ከስሩ አጥፍቶ፣ የውጭ ግንኙነቱን በቋሚነት ያግዳል።</p>
+          </div>
         </div>
       </div>
     </section>
