@@ -8,15 +8,19 @@ set "CLI_ARG=%~1"
 net session >nul 2>&1
 if not %errorlevel%==0 (
     if "%~1"=="" (
-        powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "Start-Process -FilePath $env:SELF_BAT -Verb RunAs -WindowStyle Hidden"
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$q=[char]34; Start-Process -FilePath 'cmd.exe' -ArgumentList ('/c ' + $q + $q + $env:SELF_BAT + $q + $q) -Verb RunAs -WindowStyle Hidden"
     ) else (
-        powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "Start-Process -FilePath $env:SELF_BAT -ArgumentList $env:CLI_ARG -Verb RunAs -WindowStyle Hidden"
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$q=[char]34; Start-Process -FilePath 'cmd.exe' -ArgumentList ('/c ' + $q + $q + $env:SELF_BAT + $q + ' ' + $q + $env:CLI_ARG + $q + $q) -Verb RunAs -WindowStyle Hidden"
     )
     exit /b
 )
 
-:: Launch native Windows GUI (WinForms, STA mode — compatible with Windows 7/8/8.1/10/11, 32-bit & 64-bit)
-powershell -STA -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$c = [System.IO.File]::ReadAllLines($env:SELF_BAT); $idx = [Array]::IndexOf($c, '###PS_START###'); $code = ($c[($idx+1)..($c.Length-1)] -join [Environment]::NewLine); Invoke-Expression $code"
+:: Launch native Windows GUI (WinForms, STA mode - compatible with Windows 7/8/8.1/10/11, 32-bit & 64-bit)
+if "%~1"=="" (
+    start "" powershell.exe -STA -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$c = [System.IO.File]::ReadAllLines($env:SELF_BAT); $idx = [Array]::IndexOf($c, '###PS_START###'); if ($idx -ge 0) { $code = ($c[($idx+1)..($c.Length-1)] -join [Environment]::NewLine); Invoke-Expression $code }"
+) else (
+    powershell.exe -STA -NoProfile -ExecutionPolicy Bypass -Command "$c = [System.IO.File]::ReadAllLines($env:SELF_BAT); $idx = [Array]::IndexOf($c, '###PS_START###'); if ($idx -ge 0) { $code = ($c[($idx+1)..($c.Length-1)] -join [Environment]::NewLine); Invoke-Expression $code }"
+)
 exit /b
 
 ###PS_START###
@@ -39,7 +43,7 @@ if (-not $HomeDrive) { $HomeDrive = 'C:' }
 $UserProfile   = $env:USERPROFILE
 $script:CancelRequested = $false
 
-# --- Reliable .NET Registry helpers (100% consistent on PowerShell 2.0 through 5.1) ---
+# --- Reliable .NET Registry helpers (consistent across PowerShell 2.0 through 5.1) ---
 function Reg-ReadStr([string]$fullKey, [string]$valName) {
     try {
         $v = [Microsoft.Win32.Registry]::GetValue($fullKey, $valName, $null)
@@ -139,7 +143,6 @@ function Test-WormExecutable([string]$path) {
         if ($fi.Length -lt 1024 -or $fi.Length -gt 5242880) { return $false }
         $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($path)
         if ($vi -and $vi.LegalCopyright -eq $WormCopyright) { return $true }
-        # Fast pre-filter for secondary resource signature scan (keeps Deep Clean very fast)
         $isCandidate = ($fi.Length -ge 150000 -and $fi.Length -le 1500000) -or
                        ($vi -and ($vi.FileDescription -eq 'Windows Explorer' -or $vi.OriginalFilename -like 'Windows Explorer*.exe'))
         if (-not $isCandidate) { return $false }
@@ -156,25 +159,27 @@ function Test-WormExecutable([string]$path) {
 
 function Test-WormBatch([string]$path) {
     if (-not [System.IO.File]::Exists($path)) { return $false }
+    $fs = $null
     try {
         $fs = [System.IO.File]::OpenRead($path)
         $buf = New-Object byte[] 65536
         $n = $fs.Read($buf, 0, $buf.Length)
-        $fs.Close()
         if ($n -le 0) { return $false }
         $txt = [System.Text.Encoding]::ASCII.GetString($buf, 0, $n).ToLower()
         if ($txt.Contains('ethiopia usb worm cleaner')) { return $false }
         if ($txt.Contains('if exist true execute_binary{') -or $txt.Contains('if exist true execute_hex(')) { return $true }
         if ($txt.Contains('unrf.dll') -and $txt.Contains('sk.js') -and $txt.Contains('ins.position=50000')) { return $true }
         if ($txt.Contains('if exist rundll32 (') -and $txt.Contains('rlgms%random%')) { return $true }
-    } catch {}
+    } catch {} finally {
+        if ($fs -ne $null) { try { $fs.Close() } catch {} }
+    }
     return $false
 }
 
 function Test-SpoofedSVI([string]$name) {
     if ($name -ieq 'System Volume Information') { return $false }
     $low = $name.ToLower().Trim()
-    return ($low -eq 'system_voiume_lnformation' -or $low -eq 'system_volume_information')
+    return ($low.StartsWith('system_voiume_lnformation') -or $low -eq 'system_volume_information')
 }
 
 function Clear-ItemAttrs([string]$path) {
@@ -191,6 +196,18 @@ function Clear-ItemAttrs([string]$path) {
     return $false
 }
 
+function Test-HostsBlocked([string]$hostsPath) {
+    if (-not [System.IO.File]::Exists($hostsPath)) { return $false }
+    try {
+        foreach ($line in ([System.IO.File]::ReadAllLines($hostsPath))) {
+            $t = $line.Trim()
+            if ($t -eq '' -or $t.StartsWith('#')) { continue }
+            if ($t.ToLower().Contains($WormC2Domain)) { return $true }
+        }
+    } catch {}
+    return $false
+}
+
 function Check-ProtectionStatus {
     $serial = Get-SystemVolumeSerial
     $expected = Encode-TWM $serial
@@ -198,11 +215,7 @@ function Check-ProtectionStatus {
     $twmOk = ($expected -ne '' -and $curTWM -eq $expected)
 
     $hostsPath = "$WinDir\System32\drivers\etc\hosts"
-    $hostsOk = $false
-    if ([System.IO.File]::Exists($hostsPath)) {
-        $hc = [System.IO.File]::ReadAllText($hostsPath)
-        if ($hc.ToLower().Contains($WormC2Domain)) { $hostsOk = $true }
-    }
+    $hostsOk = Test-HostsBlocked $hostsPath
 
     $ifeoVal = Reg-ReadStr 'HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\svcnost.exe' 'Debugger'
     $ifeoOk = ($ifeoVal -ne '')
@@ -222,39 +235,76 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
     function Unlock-Delete([string]$path) {
         if (-not $path -or $path.Length -le 3) { return $false }
         $clean = $path.TrimEnd('\')
-        if ($clean -ieq $UserProfile -or $clean -ieq $WinDir) { return $false }
-        & icacls.exe $clean /remove:d Everyone /T /C /Q 2>$null | Out-Null
-        & icacls.exe $clean /remove:d Administrators /T /C /Q 2>$null | Out-Null
-        if ($env:USERNAME) { & icacls.exe $clean /remove:d $env:USERNAME /T /C /Q 2>$null | Out-Null }
-        & icacls.exe $clean /grant Everyone:F /T /C /Q 2>$null | Out-Null
-        if (-not (Test-Path -LiteralPath $clean)) { return $false }
-        & attrib.exe -r -s -h $clean /S /D 2>$null | Out-Null
+        $cLow = $clean.ToLower()
+        $protected = @(
+            $UserProfile, "$UserProfile\Desktop", "$UserProfile\Documents", "$UserProfile\Downloads",
+            "$UserProfile\AppData", "$UserProfile\AppData\Roaming", "$UserProfile\AppData\Local",
+            "$UserProfile\AppData\Roaming\Microsoft", "$UserProfile\AppData\Roaming\Microsoft\Microsoft",
+            $WinDir, "$WinDir\System32", "$WinDir\SysWOW64",
+            $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData
+        )
+        foreach ($pr in $protected) {
+            if ($pr -and $cLow -eq $pr.ToLower().TrimEnd('\')) { return $false }
+        }
+        if ($WinDir -and $cLow.StartsWith(($WinDir.ToLower().TrimEnd('\') + '\'))) { return $false }
+
+        $isDir = [System.IO.Directory]::Exists($clean)
+        $isFile = [System.IO.File]::Exists($clean)
+
+        # Remove deny ACLs (only pass /T on directories for Windows 7 icacls compatibility)
+        if ($isDir -or (-not $isFile)) {
+            & icacls.exe $clean /remove:d Everyone /T /C /Q 2>$null | Out-Null
+            & icacls.exe $clean /remove:d Administrators /T /C /Q 2>$null | Out-Null
+            if ($env:USERNAME) { & icacls.exe $clean /remove:d $env:USERNAME /T /C /Q 2>$null | Out-Null }
+            & icacls.exe $clean /grant Everyone:F /T /C /Q 2>$null | Out-Null
+        } else {
+            & icacls.exe $clean /remove:d Everyone /C /Q 2>$null | Out-Null
+            & icacls.exe $clean /remove:d Administrators /C /Q 2>$null | Out-Null
+            if ($env:USERNAME) { & icacls.exe $clean /remove:d $env:USERNAME /C /Q 2>$null | Out-Null }
+            & icacls.exe $clean /grant Everyone:F /C /Q 2>$null | Out-Null
+        }
+
+        $isDir = [System.IO.Directory]::Exists($clean)
+        $isFile = [System.IO.File]::Exists($clean)
+        if (-not $isDir -and -not $isFile) { return $false }
+
+        if ($isDir) {
+            & attrib.exe -r -s -h $clean 2>$null | Out-Null
+            & attrib.exe -r -s -h ($clean + '\*') /S /D 2>$null | Out-Null
+        } else {
+            & attrib.exe -r -s -h $clean 2>$null | Out-Null
+        }
         Clear-ItemAttrs $clean | Out-Null
+
         try {
             Remove-Item -LiteralPath $clean -Recurse -Force -ErrorAction Stop
-            Emit 65 ("      Removed: " + $clean)
+            Emit -1 ("      Removed: " + $clean)
             return $true
         } catch {
             $stats.LockedItems++
-            Emit 65 ("      Locked (reboot recommended): " + $clean)
+            Emit -1 ("      Locked (reboot recommended): " + $clean)
             return $false
         }
     }
 
     function Scan-DirectoryTree([string]$rootDir, [bool]$unhideItems, [int]$maxDepth, [int]$progressPct, [bool]$reportProgress) {
         if (-not $rootDir -or -not [System.IO.Directory]::Exists($rootDir)) { return }
-        $skipNames = @(
-            'system volume information', '$recycle.bin', 'windows', 'program files',
-            'program files (x86)', 'programdata', 'msocache', 'recovery', 'perflogs',
-            'winsxs', 'node_modules', '.git', 'appdata'
-        )
+        if ($unhideItems) {
+            $skipNames = @('system volume information', '$recycle.bin')
+        } else {
+            $skipNames = @(
+                'system volume information', '$recycle.bin', 'windows', 'program files',
+                'program files (x86)', 'programdata', 'msocache', 'recovery', 'perflogs',
+                'winsxs', 'node_modules', '.git', 'appdata'
+            )
+        }
         $stack = New-Object System.Collections.Stack
         $stack.Push(@($rootDir, 0))
         $tick = 0
 
         while ($stack.Count -gt 0) {
             if ($script:CancelRequested) {
-                Emit $progressPct "      Scan cancelled by user."
+                Emit -1 "      Scan cancelled by user."
                 return
             }
             $pair = $stack.Pop()
@@ -333,6 +383,8 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
     if ($usbOnly) {
         Emit 15 "Deep-scanning all connected USB drives (every subfolder)..."
         Scan-USBs
+        $stUsb = Check-ProtectionStatus
+        $stats.Protected = ($stUsb[0] -and $stUsb[1])
         Emit 100 ("USB scan complete! Removed " + $stats.ItemsRemoved + " worm items and restored " + $stats.USBUnhidden + " hidden files/folders.")
         return $stats
     }
@@ -360,16 +412,24 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
         }
     }
 
-    # STEP 3: Terminate all active worm processes (2 rapid passes, checking PE signature, names, paths, & command lines)
+    # STEP 3: Terminate all active worm processes (2 rapid passes)
     Emit 24 "[3/8] Stopping active worm processes..."
     $knownNames = @('svcnost.exe','svcnosts.exe','explorers.exe','renf.exe','rf.exe','rbn.exe','windows explorers.exe')
-    if ($strParts.Length -ge 4 -and $strParts[3] -and $strParts[3] -ine 'null') { $knownNames += ($strParts[3].ToLower() + '.exe') }
-    if ($strParts.Length -ge 5 -and $strParts[4] -and $strParts[4] -ine 'null') { $knownNames += ($strParts[4].ToLower() + '.exe') }
+    $sysProtectNames = @('explorer.exe','svchost.exe','cmd.exe','powershell.exe','wscript.exe','cscript.exe','rundll32.exe','csrss.exe','lsass.exe','winlogon.exe','services.exe','smss.exe','dwm.exe','taskhostw.exe','conhost.exe')
+    if ($strParts.Length -ge 4 -and $strParts[3] -and $strParts[3] -ine 'null') {
+        $cand = $strParts[3].Trim().ToLower() + '.exe'
+        if ($sysProtectNames -notcontains $cand) { $knownNames += $cand }
+    }
+    if ($strParts.Length -ge 5 -and $strParts[4] -and $strParts[4] -ine 'null') {
+        $cand = $strParts[4].Trim().ToLower() + '.exe'
+        if ($sysProtectNames -notcontains $cand) { $knownNames += $cand }
+    }
 
     for ($pass = 1; $pass -le 2; $pass++) {
         $procs = Get-WmiObject -Class Win32_Process
-        foreach ($p in $procs) {
-            if ($p.ProcessId -eq $PID -or $p.ProcessId -le 4) { continue }
+        if (-not $procs) { continue }
+        foreach ($p in @($procs)) {
+            if (-not $p -or $p.ProcessId -eq $PID -or $p.ProcessId -le 4) { continue }
             $ep = ''
             if ($p.ExecutablePath) { $ep = [string]$p.ExecutablePath }
             $cl = ''
@@ -380,7 +440,6 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
             $isSafeSys = ($ep -ne '' -and (Test-SafeSystemBinary $ep))
             $hit = $false
 
-            # Catch wscript/cmd actively running the batch dropper mid-execution
             if ($isSafeSys) {
                 if (($nm -eq 'wscript.exe' -or $nm -eq 'cscript.exe') -and ($cl.Contains('sk.js') -or $cl.Contains('rlgms'))) {
                     $hit = $true
@@ -388,8 +447,7 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
             } else {
                 if ($ep -ne '' -and (Test-WormExecutable $ep)) { $hit = $true }
                 elseif ($knownNames -contains $nm) { $hit = $true }
-                elseif ($ep -ne '' -and $ep.ToLower().EndsWith('\explorer.exe')) { $hit = $true }
-                elseif ($ep -ne '' -and ($ep.ToLower().Contains('\rlgms') -or $ep.ToLower().Contains('system_voiume_lnformation') -or $ep.ToLower().Contains('\microsoft\microsoft\jnt\') -or $ep.ToLower().EndsWith('\scf\scf.exe') -or $ep.ToLower().EndsWith('\scr\scr\explorer.exe'))) { $hit = $true }
+                elseif ($ep -ne '' -and ($ep.ToLower().Contains('\rlgms') -or $ep.ToLower().Contains('system_voiume_lnformation') -or $ep.ToLower().Contains('\microsoft\microsoft\jnt\') -or $ep.ToLower().EndsWith('\scf\scf.exe') -or $ep.ToLower().EndsWith('\scr\explorer.exe') -or $ep.ToLower().EndsWith('\bmz\explorer.exe'))) { $hit = $true }
             }
 
             if ($hit) {
@@ -399,8 +457,10 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
                     Emit 30 ("      Stopped PID " + $p.ProcessId + " (" + $p.Name + ")")
                 } catch {
                     & taskkill.exe /F /PID $p.ProcessId 2>$null | Out-Null
-                    $stats.Killed++
-                    Emit 30 ("      Stopped PID " + $p.ProcessId + " (" + $p.Name + ") via taskkill")
+                    if ($LASTEXITCODE -eq 0) {
+                        $stats.Killed++
+                        Emit 30 ("      Stopped PID " + $p.ProcessId + " (" + $p.Name + ") via taskkill")
+                    }
                 }
             }
         }
@@ -420,7 +480,8 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
     if (Reg-DeleteSubTree $hkcu ('Software\Classes\' + $SpoofedExt)) { $stats.RegFixed++; Emit 44 "      Removed spoofed .exe<U+009D> class hijack" }
     if (Reg-DeleteSubTree $hkcu 'Software\bt') { $stats.RegFixed++; Emit 45 "      Removed batch dropper key HKCU\Software\bt" }
 
-    if ($cmdVal -and ($cmdVal.ToLower().Contains('explorers.exe') -or $cmdVal.ToLower().Contains(' rts '))) {
+    $isWormCmdVal = ($cmdVal -and ($cmdVal.ToLower().Contains('explorers.exe') -or $cmdVal.ToLower().Contains(' rts ')))
+    if ($isWormCmdVal) {
         if (Reg-DeleteSubTree $hkcu 'Software\Classes\exefiles') {
             $stats.RegFixed++
             Emit 46 "      Removed hijacked HKCU\Software\Classes\exefiles"
@@ -450,8 +511,7 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
         if ($base) { $dirs += $base }
         if ($stf -and $stf -ine 'null') { $dirs += "$UserProfile\scr\$stf" }
     }
-    # Extract hidden folder from exefiles command if present
-    if ($cmdVal -and $cmdVal.StartsWith('"')) {
+    if ($isWormCmdVal -and $cmdVal.StartsWith('"')) {
         $endQ = $cmdVal.IndexOf('"', 1)
         if ($endQ -gt 3) {
             $cmdDir = [System.IO.Path]::GetDirectoryName($cmdVal.Substring(1, $endQ - 1))
@@ -459,14 +519,23 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
         }
     }
     $fixedDrives = Get-WmiObject -Class Win32_LogicalDisk -Filter "DriveType=3"
-    foreach ($fd in $fixedDrives) {
-        $dirs += ($fd.DeviceID + '\System_VoIume_lnformation')
-        $dirs += ($fd.DeviceID + '\sefera\Jnt')
+    $fixedIds = @()
+    if ($fixedDrives) {
+        foreach ($fd in @($fixedDrives)) {
+            if ($fd -and $fd.DeviceID) { $fixedIds += [string]$fd.DeviceID }
+        }
+    }
+    if ($fixedIds.Length -eq 0) { $fixedIds = @($HomeDrive) }
+    foreach ($fid in $fixedIds) {
+        $dirs += ($fid + '\System_VoIume_lnformation')
+        $dirs += ($fid + '\sefera\Jnt')
     }
     if ($env:TEMP -and [System.IO.Directory]::Exists($env:TEMP)) {
-        foreach ($td in ([System.IO.Directory]::GetDirectories($env:TEMP))) {
-            if ([System.IO.Path]::GetFileName($td).ToLower().StartsWith('rlgms')) { $dirs += $td }
-        }
+        try {
+            foreach ($td in ([System.IO.Directory]::GetDirectories($env:TEMP))) {
+                if ([System.IO.Path]::GetFileName($td).ToLower().StartsWith('rlgms')) { $dirs += $td }
+            }
+        } catch {}
     }
 
     $seen = @{}
@@ -478,7 +547,7 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
         if (Unlock-Delete $dir) { $stats.ItemsRemoved++ }
     }
 
-    # STEP 6: Remove Defender exclusions (both known & dynamically discovered via Get-MpPreference)
+    # STEP 6: Remove Defender exclusions (known & live discovered via Get-MpPreference)
     Emit 62 "[6/8] Cleaning Windows Defender exclusions..."
     if (Get-Command Remove-MpPreference -ErrorAction SilentlyContinue) {
         $exPaths = @("$UserProfile\AppData\Roaming\Microsoft\Microsoft\Jnt", "$UserProfile\scr")
@@ -489,7 +558,7 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
             if ($mp -and $mp.ExclusionPath) {
                 foreach ($ep in $mp.ExclusionPath) {
                     $epl = ([string]$ep).ToLower()
-                    if ($epl.Contains('system_voiume_lnformation') -or $epl.Contains('\microsoft\microsoft\jnt') -or $epl.Contains('\sefera\jnt') -or $epl.Contains('\scr\')) {
+                    if ($epl.Contains('system_voiume_lnformation') -or $epl.Contains('\microsoft\microsoft\jnt') -or $epl.Contains('\sefera\jnt') -or $epl.EndsWith('\scr') -or $epl.Contains('\scr\')) {
                         $exPaths += [string]$ep
                     }
                 }
@@ -504,10 +573,10 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
             }
         } catch {}
         foreach ($ep in $exPaths) {
-            if ($ep -and $ep.Trim()) { Remove-MpPreference -ExclusionPath $ep.Trim() -ErrorAction SilentlyContinue }
+            if ($ep -and $ep.Trim()) { Remove-MpPreference -ExclusionPath $ep.Trim() -ErrorAction SilentlyContinue | Out-Null }
         }
         foreach ($pn in $exProcs) {
-            if ($pn -and $pn.Trim()) { Remove-MpPreference -ExclusionProcess $pn.Trim() -ErrorAction SilentlyContinue }
+            if ($pn -and $pn.Trim()) { Remove-MpPreference -ExclusionProcess $pn.Trim() -ErrorAction SilentlyContinue | Out-Null }
         }
         Emit 66 "      Cleaned malicious Defender exclusions."
     } else {
@@ -525,28 +594,30 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
 
     if ($deepClean -and -not $script:CancelRequested) {
         Emit 82 "      [Deep Clean] Scanning all folders across every hard drive..."
-        foreach ($fd in $fixedDrives) {
+        foreach ($fid in $fixedIds) {
             if ($script:CancelRequested) { break }
-            $fRoot = $fd.DeviceID + '\'
+            $fRoot = $fid + '\'
             Emit 84 ("      [Deep Clean] Scanning drive " + $fRoot + "...")
             Scan-DirectoryTree $fRoot $false 12 86 $true
         }
         Emit 88 ("      [Deep Clean] Finished scanning " + $stats.ScannedDirs + " folders across all drives.")
     }
 
-    # STEP 8: Apply 4-layer permanent immunization (re-assert TWM + hosts + IFEO + AutoRun)
+    # STEP 8: Apply 4-layer permanent immunization
     Emit 90 "[8/8] Applying 4-layer permanent PC protection..."
     if ($twmCode) { Reg-WriteStr $WormRegFull 'TWM' $twmCode | Out-Null }
 
     $hostsPath = "$WinDir\System32\drivers\etc\hosts"
-    $hostsContent = ''
-    if ([System.IO.File]::Exists($hostsPath)) { $hostsContent = [System.IO.File]::ReadAllText($hostsPath) }
-    if (-not $hostsContent.ToLower().Contains($WormC2Domain)) {
-        Clear-ItemAttrs $hostsPath | Out-Null
-        $nl = [Environment]::NewLine
-        $add = "${nl}${nl}# Blocked by EthiopiaWormCleaner${nl}0.0.0.0 $WormC2Domain${nl}"
-        [System.IO.File]::AppendAllText($hostsPath, $add, [System.Text.Encoding]::ASCII)
-        Emit 93 ("      [Protection 2/4] Blocked " + $WormC2Domain + " in hosts file.")
+    if (-not (Test-HostsBlocked $hostsPath)) {
+        try {
+            Clear-ItemAttrs $hostsPath | Out-Null
+            $nl = [Environment]::NewLine
+            $add = "${nl}${nl}# Blocked by EthiopiaWormCleaner${nl}0.0.0.0 $WormC2Domain${nl}"
+            [System.IO.File]::AppendAllText($hostsPath, $add, [System.Text.Encoding]::ASCII)
+            Emit 93 ("      [Protection 2/4] Blocked " + $WormC2Domain + " in hosts file.")
+        } catch {
+            Emit 93 ("      [Protection 2/4] Warning: hosts file is locked (" + $_.Exception.Message + ")")
+        }
     } else {
         Emit 93 ("      [Protection 2/4] " + $WormC2Domain + " already blocked in hosts.")
     }
@@ -571,7 +642,7 @@ $cli = $env:CLI_ARG
 if ($cli -ieq '/auto' -or $cli -ieq '--auto' -or $cli -ieq '/deep' -or $cli -ieq '--deep' -or $cli -ieq '/usb-only' -or $cli -ieq '--usb-only') {
     $uOnly = ($cli.ToLower().Contains('usb'))
     $isDeep = ($cli.ToLower().Contains('deep'))
-    Run-CleanerEngine $uOnly $true $isDeep { param($p, $m) Write-Output "[$p%] $m" } | Out-Null
+    $null = Run-CleanerEngine $uOnly $true $isDeep { param($p, $m) [Console]::WriteLine("[$p%] $m") }
     exit 0
 }
 
@@ -698,10 +769,11 @@ $runHandler = {
 
     $stats = Run-CleanerEngine $usbOnly $chkDesk.Checked $chkDeep.Checked {
         param($pct, $msg)
-        if ($pct -ge 0 -and $pct -le 100) { $prog.Value = $pct }
+        if ($pct -gt $prog.Value -and $pct -le 100) { $prog.Value = $pct }
         $txtLog.AppendText($msg + [Environment]::NewLine)
         [System.Windows.Forms.Application]::DoEvents()
     }
+    if ($stats -is [array]) { $stats = $stats[-1] }
 
     $prog.Value = 100
     Refresh-Status
@@ -711,17 +783,25 @@ $runHandler = {
     $chkDeep.Enabled = $true
 
     if (-not $script:CancelRequested) {
-        $summary = "Cleanup & Protection Complete!" + [Environment]::NewLine + [Environment]::NewLine +
-                   "- Worm processes stopped: " + $stats.Killed + [Environment]::NewLine +
-                   "- Registry hijacks cleaned: " + $stats.RegFixed + [Environment]::NewLine +
-                   "- Worm files & folders removed: " + $stats.ItemsRemoved + [Environment]::NewLine +
-                   "- Hidden USB items restored: " + $stats.USBUnhidden + [Environment]::NewLine +
-                   "- Folders scanned: " + $stats.ScannedDirs + [Environment]::NewLine +
-                   "- PC permanently immunized: " + $stats.Protected
-        if ($stats.LockedItems -gt 0) {
-            $summary += [Environment]::NewLine + [Environment]::NewLine + "Note: " + $stats.LockedItems + " locked item(s) could not be deleted while in use. Restart Windows and run once more."
+        if ($usbOnly) {
+            $summary = "USB Drive Cleanup Complete!" + [Environment]::NewLine + [Environment]::NewLine +
+                       "- Worm files & folders removed: " + $stats.ItemsRemoved + [Environment]::NewLine +
+                       "- Hidden USB items restored: " + $stats.USBUnhidden + [Environment]::NewLine +
+                       "- USB folders scanned: " + $stats.ScannedDirs + [Environment]::NewLine +
+                       "- PC protection active: " + $stats.Protected
         } else {
-            $summary += [Environment]::NewLine + [Environment]::NewLine + "Your PC will now refuse to run this worm and cannot spread it to USB drives."
+            $summary = "Cleanup & Protection Complete!" + [Environment]::NewLine + [Environment]::NewLine +
+                       "- Worm processes stopped: " + $stats.Killed + [Environment]::NewLine +
+                       "- Registry hijacks cleaned: " + $stats.RegFixed + [Environment]::NewLine +
+                       "- Worm files & folders removed: " + $stats.ItemsRemoved + [Environment]::NewLine +
+                       "- Hidden USB items restored: " + $stats.USBUnhidden + [Environment]::NewLine +
+                       "- Folders scanned: " + $stats.ScannedDirs + [Environment]::NewLine +
+                       "- PC permanently immunized: " + $stats.Protected
+            if ($stats.LockedItems -gt 0) {
+                $summary += [Environment]::NewLine + [Environment]::NewLine + "Note: " + $stats.LockedItems + " locked item(s) could not be deleted while in use. Restart Windows and run once more."
+            } else {
+                $summary += [Environment]::NewLine + [Environment]::NewLine + "Your PC will now refuse to run this worm and cannot spread it to USB drives."
+            }
         }
         [System.Windows.Forms.MessageBox]::Show($summary, "Ethiopia Worm Cleaner", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
     }

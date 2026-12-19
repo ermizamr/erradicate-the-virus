@@ -577,7 +577,7 @@
             <polyline points="7 10 12 15 17 10"/>
             <line x1="12" y1="15" x2="12" y2="3"/>
           </svg>
-          <span>ማጽጃውን አሁን ያውርዱ (33 KB)</span>
+          <span>ማጽጃውን አሁን ያውርዱ (37 KB)</span>
         </a>
         <p class="dl-file-meta">EthiopiaWormCleaner.bat &middot; ለሁሉም Windows ኮምፒውተሮች</p>
       </div>
@@ -680,10 +680,10 @@
         </summary>
         <div class="hash-row">
           <div>
-            <span class="hash-name">EthiopiaWormCleaner.bat (33,897 bytes)</span>
-            <span class="hash-code">e3e65555ec1aa9d34cc6b6f2e60c4143a6c2130220682780b9adb54131af7d14</span>
+            <span class="hash-name">EthiopiaWormCleaner.bat (37,741 bytes)</span>
+            <span class="hash-code">6a203469a0d17c335869da925ed7585619ab800c8c6c1bcb246ed4cdf15b9e95</span>
           </div>
-          <button type="button" class="copy-btn" data-copy="e3e65555ec1aa9d34cc6b6f2e60c4143a6c2130220682780b9adb54131af7d14">ቅዳ</button>
+          <button type="button" class="copy-btn" data-copy="6a203469a0d17c335869da925ed7585619ab800c8c6c1bcb246ed4cdf15b9e95">ቅዳ</button>
         </div>
       </details>
     </section>
@@ -705,13 +705,14 @@
 
   <script>
     document.querySelectorAll('.copy-btn').forEach((btn) => {
+      let timer = null;
       btn.addEventListener('click', async () => {
         const val = btn.getAttribute('data-copy');
         try {
           await navigator.clipboard.writeText(val);
-          const prev = btn.textContent;
           btn.textContent = 'ተቀድቷል';
-          setTimeout(() => { btn.textContent = prev; }, 1600);
+          clearTimeout(timer);
+          timer = setTimeout(() => { btn.textContent = 'ቅዳ'; }, 1600);
         } catch {
           window.prompt('SHA-256 ቅዳ:', val);
         }
@@ -737,7 +738,7 @@
 
     function closeLightbox() {
       lb.classList.remove('open');
-      lbImg.src = '';
+      lbImg.removeAttribute('src');
       if (lastFocus) lastFocus.focus();
     }
     lbClose.addEventListener('click', closeLightbox);

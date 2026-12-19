@@ -356,8 +356,9 @@ func cleanLocalWormFiles(cfg *WormConfig, runVal, cmdVal string, opts Options, r
 		}
 	}
 
-	// Extract directory from exefiles command if present
-	if cmdVal != "" {
+	// Extract directory from exefiles command ONLY if it matches the worm hijack
+	cmdLow := strings.ToLower(cmdVal)
+	if cmdVal != "" && (strings.Contains(cmdLow, `explorers.exe`) || strings.Contains(cmdLow, ` rts `)) {
 		trimmed := strings.TrimSpace(cmdVal)
 		if strings.HasPrefix(trimmed, `"`) {
 			if end := strings.Index(trimmed[1:], `"`); end > 0 {
