@@ -1,7 +1,8 @@
-# Deploy ONLY public website assets (index.html, images/, dist/, vercel.json) to Vercel.
-# Exclude all source code, scripts, manifests, docs, and git metadata from public hosting.
+# Deploy ONLY public website assets (index.html, images/, dist/EthiopiaWormCleaner.bat, vercel.json) to Vercel.
+# Exclude all source code, unused binaries, scripts, manifests, docs, and git metadata.
 cleaner/
 tools/
+dist/*.exe
 *.go
 *.mod
 *.syso
