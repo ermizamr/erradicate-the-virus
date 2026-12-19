@@ -4,8 +4,11 @@ title Ethiopia USB Worm Cleaner
 set "SELF_BAT=%~f0"
 set "CLI_ARG=%~1"
 
-:: Auto-elevate to Administrator if not already elevated (safe with spaces, quotes, and empty args)
-net session >nul 2>&1
+:: Auto-elevate to Administrator if not already elevated (fltmc works even if Server service is stopped)
+fltmc >nul 2>&1
+if not %errorlevel%==0 (
+    net session >nul 2>&1
+)
 if not %errorlevel%==0 (
     if "%~1"=="" (
         powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$q=[char]34; Start-Process -FilePath 'cmd.exe' -ArgumentList ('/c ' + $q + $q + $env:SELF_BAT + $q + $q) -Verb RunAs -WindowStyle Hidden"
@@ -40,8 +43,10 @@ $WinDir        = $env:WINDIR
 if (-not $WinDir) { $WinDir = 'C:\Windows' }
 $HomeDrive     = $env:HOMEDRIVE
 if (-not $HomeDrive) { $HomeDrive = 'C:' }
+$HomeDrive     = $HomeDrive.Trim().TrimEnd('\')
 $UserProfile   = $env:USERPROFILE
 $script:CancelRequested = $false
+$script:IsRunning       = $false
 
 # --- Reliable .NET Registry helpers (consistent across PowerShell 2.0 through 5.1) ---
 function Reg-ReadStr([string]$fullKey, [string]$valName) {
@@ -182,10 +187,13 @@ function Test-SpoofedSVI([string]$name) {
     return ($low.StartsWith('system_voiume_lnformation') -or $low -eq 'system_volume_information')
 }
 
-function Clear-ItemAttrs([string]$path) {
+function Clear-ItemAttrs([string]$path, [bool]$includeReadOnly) {
     try {
         $attrs = [System.IO.File]::GetAttributes($path)
-        $mask = [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System -bor [System.IO.FileAttributes]::ReadOnly
+        $mask = [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System
+        if ($includeReadOnly) {
+            $mask = $mask -bor [System.IO.FileAttributes]::ReadOnly
+        }
         if (($attrs -band $mask) -ne 0) {
             $newAttr = $attrs -band (-bnot $mask)
             if ($newAttr -eq 0) { $newAttr = [System.IO.FileAttributes]::Normal }
@@ -274,7 +282,7 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
         } else {
             & attrib.exe -r -s -h $clean 2>$null | Out-Null
         }
-        Clear-ItemAttrs $clean | Out-Null
+        Clear-ItemAttrs $clean $true | Out-Null
 
         try {
             Remove-Item -LiteralPath $clean -Recurse -Force -ErrorAction Stop
@@ -335,7 +343,7 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
                     }
                 }
                 if ($unhideItems) {
-                    if (Clear-ItemAttrs $f) { $stats.USBUnhidden++ }
+                    if (Clear-ItemAttrs $f $false) { $stats.USBUnhidden++ }
                 }
             }
 
@@ -359,7 +367,7 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
                 } catch { continue }
 
                 if ($unhideItems) {
-                    if (Clear-ItemAttrs $sd) { $stats.USBUnhidden++ }
+                    if (Clear-ItemAttrs $sd $false) { $stats.USBUnhidden++ }
                 }
                 $stack.Push(@($sd, ($depth + 1)))
             }
@@ -389,10 +397,11 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
         return $stats
     }
 
-    # STEP 1: Read STR / CXE / hijack records before cleanup
+    # STEP 1: Read STR / CXE / Run / hijack records before cleanup
     Emit 6 "[1/8] Reading worm configuration..."
     $strVal = Reg-ReadStr $WormRegFull 'STR'
     $cxeVal = Reg-ReadStr $WormRegFull 'CXE'
+    $runVal = Reg-ReadStr 'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run' 'Explorers'
     $cmdVal = Reg-ReadStr 'HKEY_CURRENT_USER\Software\Classes\exefiles\shell\open\command' ''
     $strParts = @()
     if ($strVal) {
@@ -475,6 +484,7 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
     if (Reg-DeleteVal $hkcu 'Software\Microsoft\Windows\CurrentVersion\Run' 'Explorers') { $stats.RegFixed++; Emit 40 "      Removed HKCU\...\Run\Explorers" }
     if (Reg-DeleteVal $hkcu 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run' 'Explorers') { $stats.RegFixed++; Emit 41 "      Removed HKCU\...\StartupApproved\Run\Explorers" }
     if (Reg-DeleteVal $hklm 'Software\Microsoft\Windows\CurrentVersion\Run' 'Explorers') { $stats.RegFixed++; Emit 42 "      Removed HKLM\...\Run\Explorers" }
+    if (Reg-DeleteVal $hklm 'Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run' 'Explorers') { $stats.RegFixed++; Emit 42 "      Removed HKLM\WOW6432Node\...\Run\Explorers" }
     if (Reg-DeleteVal $hkcu $SmadavSubKey 'DateLock') { $stats.RegFixed++; Emit 43 "      Removed tampered Smadav DateLock value" }
 
     if (Reg-DeleteSubTree $hkcu ('Software\Classes\' + $SpoofedExt)) { $stats.RegFixed++; Emit 44 "      Removed spoofed .exe<U+009D> class hijack" }
@@ -516,6 +526,17 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
         if ($endQ -gt 3) {
             $cmdDir = [System.IO.Path]::GetDirectoryName($cmdVal.Substring(1, $endQ - 1))
             if ($cmdDir) { $dirs += $cmdDir }
+        }
+    }
+    if ($runVal) {
+        $rv = $runVal.Trim()
+        $runExe = $rv
+        if ($rv.StartsWith('"')) {
+            $q2 = $rv.IndexOf('"', 1)
+            if ($q2 -gt 3) { $runExe = $rv.Substring(1, $q2 - 1) }
+        }
+        if ($runExe -and (Test-WormExecutable $runExe)) {
+            $dirs += $runExe
         }
     }
     $fixedDrives = Get-WmiObject -Class Win32_LogicalDisk -Filter "DriveType=3"
@@ -610,7 +631,7 @@ function Run-CleanerEngine([bool]$usbOnly, [bool]$removeDesktopEth, [bool]$deepC
     $hostsPath = "$WinDir\System32\drivers\etc\hosts"
     if (-not (Test-HostsBlocked $hostsPath)) {
         try {
-            Clear-ItemAttrs $hostsPath | Out-Null
+            Clear-ItemAttrs $hostsPath $true | Out-Null
             $nl = [Environment]::NewLine
             $add = "${nl}${nl}# Blocked by EthiopiaWormCleaner${nl}0.0.0.0 $WormC2Domain${nl}"
             [System.IO.File]::AppendAllText($hostsPath, $add, [System.Text.Encoding]::ASCII)
@@ -733,6 +754,7 @@ $form.Controls.Add($prog)
 $txtLog = New-Object System.Windows.Forms.TextBox
 $txtLog.Multiline = $true
 $txtLog.ReadOnly = $true
+$txtLog.MaxLength = 0
 $txtLog.ScrollBars = "Vertical"
 $txtLog.Font = $fontMono
 $txtLog.BackColor = [System.Drawing.Color]::White
@@ -759,6 +781,7 @@ function Refresh-Status {
 
 $runHandler = {
     param([bool]$usbOnly)
+    $script:IsRunning = $true
     $btnAll.Enabled = $false
     $btnUSB.Enabled = $false
     $chkDesk.Enabled = $false
@@ -769,12 +792,15 @@ $runHandler = {
 
     $stats = Run-CleanerEngine $usbOnly $chkDesk.Checked $chkDeep.Checked {
         param($pct, $msg)
+        if ($form.IsDisposed -or $txtLog.IsDisposed) { return }
         if ($pct -gt $prog.Value -and $pct -le 100) { $prog.Value = $pct }
         $txtLog.AppendText($msg + [Environment]::NewLine)
         [System.Windows.Forms.Application]::DoEvents()
     }
     if ($stats -is [array]) { $stats = $stats[-1] }
+    $script:IsRunning = $false
 
+    if ($form.IsDisposed) { return }
     $prog.Value = 100
     Refresh-Status
     $btnAll.Enabled = $true
